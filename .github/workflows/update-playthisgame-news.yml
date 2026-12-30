@@ -1,0 +1,38 @@
+name: CABAL EU news update
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cabal-eu-news-feed
+  cancel-in-progress: false
+
+jobs:
+  update-news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Fetch official CABAL EU news
+        run: python scripts/fetch_playthisgame_news.py
+      - name: Commit changed news archive
+        run: |
+          git config user.name 'CABAL HU Community News Bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git add assets/live-news.json
+          if git diff --cached --quiet; then
+            echo 'No changes in official CABAL EU news.'
+          else
+            git commit -m 'Update CABAL EU news feed'
+            git push
+          fi
