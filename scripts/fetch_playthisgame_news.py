@@ -46,9 +46,11 @@ class NewsParser(HTMLParser):
         attrs = dict(attrs)
 
         if tag == "a":
-            href = attrs.get("href", "")
-            if re.search(r"/en/(all|news)/Content/", href):
-                self.links.append(urljoin(BASE, href))
+    href = attrs.get("href") or ""
+    if isinstance(href, str) and re.search(
+        r"/en/(all|news)/Content/", href
+    ):
+        self.links.append(urljoin(BASE, href))
 
         if tag in ("h1", "h2"):
             self.current_title = True
