@@ -23,7 +23,7 @@ class NewsParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         href = attrs.get("href", "")
-        if tag == "a" and re.search(r"/en/(all|news)/Content/", href):
+        if tag == "a" and href and re.search(r"/en/(all|news)/Content/", href):
             self.links.append(urljoin(BASE, href))
         if tag in ("h1", "h2"):
             self.title = True
