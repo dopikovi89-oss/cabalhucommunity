@@ -47,6 +47,8 @@ def valid_image(url):
         "twitter",
         "youtube",
         "instagram",
+        "ico_ptg_gray",
+        "/layout/gbn/",
     )
 
     if any(word in path for word in blocked):
@@ -345,6 +347,24 @@ def find_date(parser):
 def find_image(parser, page_url):
     candidates = []
 
+    # Elsőként a cikk tartalmában található képek.
+    candidates.extend(parser.article_images)
+
+    # Utána az oldal többi képe.
+    candidates.extend(parser.images)
+
+    # Ezután a JSON-LD adatok.
+    for raw in parser.json_scripts:
+        try:
+            image = find_json_image(json.loads(raw))
+
+            if image:
+                candidates.append(image)
+
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+    # Végül a metaadatok.
     for key in (
         "og:image",
         "og:image:url",
@@ -357,34 +377,19 @@ def find_image(parser, page_url):
         if value:
             candidates.append(value)
 
-    # Elsőként a képre mutató külön hivatkozásokat keressük.
+    # Külön képre mutató hivatkozások.
     candidates.extend(parser.image_links)
 
-    # Ezután a cikk saját képeit.
-    candidates.extend(parser.article_images)
-
-    # Végül a többi képet.
-    candidates.extend(parser.images)
+    seen = set()
 
     for candidate in candidates:
         image = valid_image(urljoin(page_url, candidate))
 
-        if image:
+        if image and image not in seen:
+            seen.add(image)
             return image
 
-    for raw in parser.json_scripts:
-        try:
-            image = find_json_image(json.loads(raw))
-
-            if image:
-                return image
-
-        except (json.JSONDecodeError, TypeError):
-            continue
-
     return ""
-
-
 def read_old_items():
     if not OUTPUT.exists():
         return []
