@@ -15,17 +15,6 @@ OUTPUT = Path("assets/live-news.json")
 MAX_ITEMS = 200
 TIMEOUT = 25
 
-DATE_FORMATS = [
-    "%m/%d/%Y %I:%M:%S %p",
-    "%m/%d/%Y %I:%M %p",
-    "%m/%d/%Y",
-    "%Y-%m-%dT%H:%M:%S%z",
-    "%Y-%m-%dT%H:%M:%S",
-    "%Y-%m-%d",
-    "%B %d, %Y",
-    "%b %d, %Y",
-]
-
 
 class NewsParser(HTMLParser):
     def __init__(self):
@@ -46,11 +35,11 @@ class NewsParser(HTMLParser):
         attrs = dict(attrs)
 
         if tag == "a":
-    href = attrs.get("href") or ""
-    if isinstance(href, str) and re.search(
-        r"/en/(all|news)/Content/", href
-    ):
-        self.links.append(urljoin(BASE, href))
+            href = attrs.get("href") or ""
+            if isinstance(href, str) and re.search(
+                r"/en/(all|news)/Content/", href
+            ):
+                self.links.append(urljoin(BASE, href))
 
         if tag in ("h1", "h2"):
             self.current_title = True
@@ -63,12 +52,12 @@ class NewsParser(HTMLParser):
                 or attrs.get("itemprop")
                 or ""
             ).lower()
-            value = attrs.get("content", "").strip()
+            value = (attrs.get("content") or "").strip()
             if key and value:
                 self.meta[key] = value
 
         if tag == "time":
-            value = attrs.get("datetime", "").strip()
+            value = (attrs.get("datetime") or "").strip()
             if value:
                 self.meta.setdefault("time_datetime", value)
 
@@ -79,17 +68,23 @@ class NewsParser(HTMLParser):
                 or attrs.get("data-original")
                 or attrs.get("data-lazy-src")
                 or ""
-            ).strip()
+            )
+
+            image = image.strip() if isinstance(image, str) else ""
 
             if not image and attrs.get("srcset"):
-                image = attrs["srcset"].split(",")[0].strip().split(" ")[0]
+                srcset = attrs["srcset"]
+                if isinstance(srcset, str):
+                    image = srcset.split(",")[0].strip().split(" ")[0]
 
             if image:
                 self.images.append(image)
                 if self.seen_heading:
                     self.article_images.append(image)
 
-        if tag == "script" and "ld+json" in attrs.get("type", "").lower():
+        if tag == "script" and "ld+json" in (
+            attrs.get("type") or ""
+        ).lower():
             self.in_json_script = True
             self.json_buffer = []
 
@@ -106,6 +101,7 @@ class NewsParser(HTMLParser):
 
     def handle_data(self, data):
         value = data.strip()
+
         if value:
             self.text_parts.append(value)
 
@@ -120,8 +116,10 @@ def fetch(url):
     request = Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                          "AppleWebKit/537.36 Chrome/120 Safari/537.36",
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 Chrome/120 Safari/537.36"
+            ),
             "Accept": "text/html,application/xhtml+xml"
         }
     )
@@ -138,16 +136,28 @@ def normalize_date(value):
     value = unescape(str(value)).strip()
     value = re.sub(r"\s+", " ", value)
 
-    # ISO dátum kezelése
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.isoformat()
     except ValueError:
         pass
 
-    for fmt in DATE_FORMATS:
+    formats = [
+        "%m/%d/%Y %I:%M:%S %p",
+        "%m/%d/%Y %I:%M %p",
+        "%m/%d/%Y",
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d",
+        "%B %d, %Y",
+        "%b %d, %Y",
+    ]
+
+    for fmt in formats:
         try:
             parsed = datetime.strptime(value, fmt)
             return parsed.replace(tzinfo=timezone.utc).isoformat()
@@ -157,9 +167,30 @@ def normalize_date(value):
     return ""
 
 
+def inspect_json(value, keys):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key.lower() in keys:
+                if isinstance(item, str):
+                    result = normalize_date(item)
+                    if result:
+                        return result
+
+            result = inspect_json(item, keys)
+            if result:
+                return result
+
+    elif isinstance(value, list):
+        for item in value:
+            result = inspect_json(item, keys)
+            if result:
+                return result
+
+    return ""
+
+
 def find_date(parser):
-    # Elsőként a hivatalos metaadatokat vizsgáljuk.
-    preferred_keys = [
+    keys = [
         "article:published_time",
         "datepublished",
         "date",
@@ -169,41 +200,22 @@ def find_date(parser):
         "datecreated",
     ]
 
-    for key in preferred_keys:
-        value = parser.meta.get(key)
-        result = normalize_date(value)
+    for key in keys:
+        result = normalize_date(parser.meta.get(key))
         if result:
             return result
 
-    # JSON-LD adatok átvizsgálása.
-    def inspect_json(value):
-        if isinstance(value, dict):
-            for key, item in value.items():
-                if key.lower() in ("datepublished", "datecreated", "uploaddate"):
-                    result = normalize_date(item)
-                    if result:
-                        return result
-                result = inspect_json(item)
-                if result:
-                    return result
-
-        elif isinstance(value, list):
-            for item in value:
-                result = inspect_json(item)
-                if result:
-                    return result
-
-        return ""
-
     for raw in parser.json_scripts:
         try:
-            result = inspect_json(json.loads(raw))
+            result = inspect_json(
+                json.loads(raw),
+                {"datepublished", "datecreated", "uploaddate"}
+            )
             if result:
                 return result
         except (json.JSONDecodeError, TypeError):
             continue
 
-    # A cikk látható szövegében keressük a dátumot.
     text = " ".join(parser.text_parts)
 
     patterns = [
@@ -226,7 +238,6 @@ def find_date(parser):
 def find_image(parser, page_url):
     candidates = []
 
-    # Open Graph és Twitter képek előnyt élveznek.
     for key in (
         "og:image",
         "og:image:url",
@@ -238,11 +249,13 @@ def find_image(parser, page_url):
         if value:
             candidates.append(value)
 
-    # A cikk tartalmában, a cím után található képek.
     candidates.extend(parser.article_images)
     candidates.extend(parser.images)
 
     for candidate in candidates:
+        if not isinstance(candidate, str):
+            continue
+
         candidate = unescape(candidate).strip()
 
         if not candidate or candidate.startswith("data:"):
@@ -254,7 +267,6 @@ def find_image(parser, page_url):
         if not lowered.startswith(("http://", "https://")):
             continue
 
-        # Fejléc- és logóképeket ne használjunk hírképként.
         if any(word in lowered for word in (
             "logo", "favicon", "sprite", "flag",
             "facebook", "twitter", "youtube", "instagram"
@@ -263,37 +275,12 @@ def find_image(parser, page_url):
 
         return absolute
 
-    # JSON-LD kép keresése, ha a HTML-ben nem találtunk képet.
-    def inspect_json(value):
-        if isinstance(value, dict):
-            for key, item in value.items():
-                if key.lower() == "image":
-                    if isinstance(item, str):
-                        return item
-                    if isinstance(item, dict):
-                        return item.get("url", "")
-                    if isinstance(item, list):
-                        for entry in item:
-                            if isinstance(entry, str):
-                                return entry
-                            if isinstance(entry, dict) and entry.get("url"):
-                                return entry["url"]
-
-                result = inspect_json(item)
-                if result:
-                    return result
-
-        elif isinstance(value, list):
-            for item in value:
-                result = inspect_json(item)
-                if result:
-                    return result
-
-        return ""
-
     for raw in parser.json_scripts:
         try:
-            value = inspect_json(json.loads(raw))
+            value = inspect_json(
+                json.loads(raw),
+                {"image"}
+            )
             if value:
                 return urljoin(page_url, value)
         except (json.JSONDecodeError, TypeError):
@@ -307,7 +294,9 @@ def read_old_items():
         return []
 
     try:
-        data = json.loads(OUTPUT.read_text(encoding="utf-8"))
+        data = json.loads(
+            OUTPUT.read_text(encoding="utf-8")
+        )
         return data if isinstance(data, list) else []
     except (json.JSONDecodeError, OSError):
         print("Warning: old JSON could not be read.")
@@ -316,11 +305,14 @@ def read_old_items():
 
 def main():
     old_items = read_old_items()
+
     old_by_url = {
         item.get("url"): item
         for item in old_items
         if isinstance(item, dict) and item.get("url")
     }
+
+    print("Downloading official CABAL EU news list...")
 
     list_parser = NewsParser()
     list_parser.feed(fetch(LIST_URL))
@@ -328,7 +320,11 @@ def main():
     links = list(dict.fromkeys(list_parser.links))
 
     if not links:
-        raise RuntimeError("No news links found on official CABAL EU page.")
+        raise RuntimeError(
+            "No news links found on official CABAL EU page."
+        )
+
+    print(f"Found {len(links)} news links.")
 
     items = []
 
@@ -340,6 +336,7 @@ def main():
             parser.feed(fetch(url))
 
             title = " ".join(parser.titles).strip()
+
             if not title:
                 title = previous.get("title", "")
 
@@ -357,28 +354,32 @@ def main():
                 "image": image,
                 "source": "CABAL EU",
                 "region": "EU",
-                "updated_at": datetime.now(timezone.utc).isoformat()
+                "updated_at": datetime.now(
+                    timezone.utc
+                ).isoformat()
             })
 
             print(
                 f"[{index}/{min(len(links), MAX_ITEMS)}] "
-                f"{title} | date: {bool(date)} | image: {bool(image)}"
+                f"{title} | date: {bool(date)} | "
+                f"image: {bool(image)}"
             )
 
         except Exception as error:
             print(f"Could not refresh {url}: {error}")
 
-            # Ha most nem elérhető a cikk, a régi adatokat megtartjuk.
             if previous:
                 items.append(previous)
 
-        # Ne terheljük túl a hivatalos oldalt.
         time.sleep(0.3)
 
     if not items:
-        raise RuntimeError("No news articles could be read.")
+        raise RuntimeError(
+            "No news articles could be read."
+        )
 
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+
     OUTPUT.write_text(
         json.dumps(items, ensure_ascii=False, indent=2),
         encoding="utf-8"
@@ -387,9 +388,11 @@ def main():
     dated = sum(bool(item.get("date")) for item in items)
     pictured = sum(bool(item.get("image")) for item in items)
 
+    print("-----------------------------------")
     print(f"Saved {len(items)} CABAL EU news items.")
     print(f"Items with dates: {dated}")
     print(f"Items with images: {pictured}")
+    print("-----------------------------------")
 
 
 if __name__ == "__main__":
