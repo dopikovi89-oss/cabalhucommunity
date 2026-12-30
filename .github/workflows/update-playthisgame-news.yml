@@ -1,3 +1,5 @@
+
+
 name: CABAL EU news update
 
 on:
@@ -15,16 +17,20 @@ concurrency:
 jobs:
   update-news:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+
     steps:
       - name: Checkout default branch
         uses: actions/checkout@v4
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.x'
+
       - name: Fetch official CABAL EU news
         run: python scripts/fetch_playthisgame_news.py
+
       - name: Commit changed news archive
         run: |
           git config user.name 'CABAL HU Community News Bot'
@@ -36,3 +42,63 @@ jobs:
             git commit -m 'Update CABAL EU news feed'
             git push
           fi
+
+      - name: Install SFTP library
+        run: pip install paramiko
+
+      - name: Prepare SFTP host verification
+        env:
+          SFTP_HOST: ${{ secrets.SFTP_HOST }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT }}
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -p "$SFTP_PORT" "$SFTP_HOST" >> ~/.ssh/known_hosts
+
+      - name: Upload only live-news.json to HuHosting
+        env:
+          SFTP_HOST: ${{ secrets.SFTP_HOST }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT }}
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import os
+          import posixpath
+          import paramiko
+
+          local_file = "assets/live-news.json"
+
+          if not os.path.isfile(local_file):
+              raise FileNotFoundError(local_file)
+
+          client = paramiko.SSHClient()
+          client.load_system_host_keys()
+
+          client.connect(
+              hostname=os.environ["SFTP_HOST"],
+              port=int(os.environ["SFTP_PORT"]),
+              username=os.environ["SFTP_USERNAME"],
+              password=os.environ["SFTP_PASSWORD"],
+              look_for_keys=False,
+              allow_agent=False,
+              timeout=20
+          )
+
+          try:
+              sftp = client.open_sftp()
+              try:
+                  home = sftp.normalize(".")
+                  remote_file = posixpath.join(
+                      home, "assets", "live-news.json"
+                  )
+
+                  # Csak a már létező fájlt cseréljük le.
+                  sftp.stat(remote_file)
+                  sftp.put(local_file, remote_file)
+
+                  print("SFTP upload successful:", remote_file)
+              finally:
+                  sftp.close()
+          finally:
+              client.close()
+          PY
