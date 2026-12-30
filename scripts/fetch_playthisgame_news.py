@@ -22,7 +22,7 @@ def valid_image(url):
     if not isinstance(url, str):
         return False
 
-    url = unescape(url).strip()
+    url = unescape(url).strip().strip('"').strip("'")
 
     if not url or url.startswith("data:"):
         return False
@@ -60,21 +60,33 @@ def valid_image(url):
 class NewsParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
+
         self.links = []
         self.titles = []
         self.current_title = False
-        self.seen_heading = False
-        self.text_parts = []
+
         self.meta = {}
         self.images = []
         self.article_images = []
         self.image_links = []
+
+        self.news_detail_depth = 0
+
+        self.text_parts = []
         self.json_scripts = []
         self.in_json_script = False
         self.json_buffer = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+
+        if tag == "div":
+            classes = (attrs.get("class") or "").lower().split()
+
+            if "news_detail" in classes:
+                self.news_detail_depth = 1
+            elif self.news_detail_depth > 0:
+                self.news_detail_depth += 1
 
         if tag == "a":
             href = attrs.get("href") or ""
@@ -89,7 +101,6 @@ class NewsParser(HTMLParser):
 
         if tag in ("h1", "h2"):
             self.current_title = True
-            self.seen_heading = True
 
         if tag == "meta":
             key = (
@@ -115,6 +126,7 @@ class NewsParser(HTMLParser):
                 attrs.get("data-src"),
                 attrs.get("data-original"),
                 attrs.get("data-lazy-src"),
+                attrs.get("data-lazy"),
                 attrs.get("src"),
             ]
 
@@ -131,7 +143,7 @@ class NewsParser(HTMLParser):
                 if image:
                     self.images.append(image)
 
-                    if self.seen_heading:
+                    if self.news_detail_depth > 0:
                         self.article_images.append(image)
 
                     break
@@ -145,6 +157,9 @@ class NewsParser(HTMLParser):
     def handle_endtag(self, tag):
         if tag in ("h1", "h2"):
             self.current_title = False
+
+        if tag == "div" and self.news_detail_depth > 0:
+            self.news_detail_depth -= 1
 
         if tag == "script" and self.in_json_script:
             content = "".join(self.json_buffer).strip()
@@ -262,13 +277,7 @@ def find_json_image(value):
                     if result:
                         return result
 
-                elif isinstance(item, dict):
-                    result = find_json_image(item)
-
-                    if result:
-                        return result
-
-                elif isinstance(item, list):
+                elif isinstance(item, (dict, list)):
                     result = find_json_image(item)
 
                     if result:
@@ -345,26 +354,32 @@ def find_date(parser):
 
 
 def find_image(parser, page_url):
-    candidates = []
+    # A cikk saját képét keressük először.
+    for candidate in parser.article_images:
+        image = valid_image(urljoin(page_url, candidate))
 
-    # Elsőként a cikk tartalmában található képek.
-    candidates.extend(parser.article_images)
+        if image:
+            return image
 
-    # Utána az oldal többi képe.
-    candidates.extend(parser.images)
-
-    # Ezután a JSON-LD adatok.
+    # JSON-LD képek.
     for raw in parser.json_scripts:
         try:
             image = find_json_image(json.loads(raw))
 
             if image:
-                candidates.append(image)
+                return image
 
         except (json.JSONDecodeError, TypeError):
             continue
 
-    # Végül a metaadatok.
+    # Egyéb képek, de csak a tiltott általános képek nélkül.
+    for candidate in parser.images:
+        image = valid_image(urljoin(page_url, candidate))
+
+        if image:
+            return image
+
+    # Metaadatok csak a végén.
     for key in (
         "og:image",
         "og:image:url",
@@ -372,24 +387,17 @@ def find_image(parser, page_url):
         "twitter:image:src",
         "image",
     ):
-        value = parser.meta.get(key)
+        candidate = parser.meta.get(key)
 
-        if value:
-            candidates.append(value)
+        if candidate:
+            image = valid_image(urljoin(page_url, candidate))
 
-    # Külön képre mutató hivatkozások.
-    candidates.extend(parser.image_links)
-
-    seen = set()
-
-    for candidate in candidates:
-        image = valid_image(urljoin(page_url, candidate))
-
-        if image and image not in seen:
-            seen.add(image)
-            return image
+            if image:
+                return image
 
     return ""
+
+
 def read_old_items():
     if not OUTPUT.exists():
         return []
@@ -453,6 +461,7 @@ def main():
 
             image = find_image(parser, url)
 
+            # Régi általános ikonokat nem őrzünk meg.
             if not image:
                 old_image = valid_image(previous.get("image", ""))
                 image = old_image or ""
@@ -472,6 +481,7 @@ def main():
             print(
                 f"[{index}/{min(len(links), MAX_ITEMS)}] "
                 f"{title} | date: {bool(date)} | "
+                f"article images: {len(parser.article_images)} | "
                 f"image: {image or 'NOT FOUND'}"
             )
 
@@ -496,12 +506,19 @@ def main():
     )
 
     dated = sum(bool(item.get("date")) for item in items)
-    pictured = sum(bool(valid_image(item.get("image", ""))) for item in items)
+    pictured = sum(bool(item.get("image")) for item in items)
+
+    unique_images = len({
+        item.get("image")
+        for item in items
+        if item.get("image")
+    })
 
     print("-----------------------------------")
     print(f"Saved {len(items)} CABAL EU news items.")
     print(f"Items with dates: {dated}")
-    print(f"Items with real images: {pictured}")
+    print(f"Items with images: {pictured}")
+    print(f"Unique image URLs: {unique_images}")
     print("-----------------------------------")
 
 
