@@ -22,6 +22,7 @@ class NewsParser(HTMLParser):
         self.links = []
         self.titles = []
         self.current_title = False
+        self.seen_heading = False
         self.text_parts = []
         self.meta = {}
         self.images = []
@@ -42,6 +43,7 @@ class NewsParser(HTMLParser):
 
         if tag in ("h1", "h2"):
             self.current_title = True
+            self.seen_heading = True
 
         if tag == "meta":
             key = (
@@ -68,15 +70,16 @@ class NewsParser(HTMLParser):
                 or ""
             )
 
+            image = image.strip() if isinstance(image, str) else ""
+
             if not image and attrs.get("srcset"):
                 srcset = attrs["srcset"]
                 if isinstance(srcset, str):
                     image = srcset.split(",")[0].strip().split(" ")[0]
 
-            if isinstance(image, str):
-                image = image.strip()
-                if image:
-                    self.images.append(image)
+            if image:
+                self.images.append(image)
+                if self.seen_heading:
                     self.article_images.append(image)
 
         if tag == "script" and "ld+json" in (
@@ -167,16 +170,10 @@ def normalize_date(value):
 def inspect_json(value, keys):
     if isinstance(value, dict):
         for key, item in value.items():
-            if key.lower() in keys:
-                if isinstance(item, str):
-                    result = normalize_date(item)
-                    if result:
-                        return result
-
-                if isinstance(item, dict):
-                    result = inspect_json(item, keys)
-                    if result:
-                        return result
+            if key.lower() in keys and isinstance(item, str):
+                result = normalize_date(item)
+                if result:
+                    return result
 
             result = inspect_json(item, keys)
             if result:
@@ -277,6 +274,14 @@ def find_image(parser, page_url):
 
         return absolute
 
+    for raw in parser.json_scripts:
+        try:
+            value = inspect_json(json.loads(raw), {"image"})
+            if value:
+                return urljoin(page_url, value)
+        except (json.JSONDecodeError, TypeError):
+            continue
+
     return ""
 
 
@@ -285,9 +290,7 @@ def read_old_items():
         return []
 
     try:
-        data = json.loads(
-            OUTPUT.read_text(encoding="utf-8")
-        )
+        data = json.loads(OUTPUT.read_text(encoding="utf-8"))
         return data if isinstance(data, list) else []
     except (json.JSONDecodeError, OSError):
         print("Warning: old JSON could not be read.")
