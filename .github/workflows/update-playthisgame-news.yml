@@ -40,7 +40,8 @@ jobs:
             echo 'No changes in official CABAL EU news.'
           else
             git commit -m 'Update CABAL EU news feed'
-            git push
+            git pull --rebase origin main
+            git push origin main
           fi
 
       - name: Install SFTP library
